@@ -1,107 +1,221 @@
-# scRNA-seq pipeline
+<div align="center">
 
-![Illustrated path from droplets to quality-controlled single-cell profiles](assets/scrna-pipeline-banner.png)
+# scRNA-seq Analysis Pipeline
+### **`antigravitydev` Edition** · *From Raw 10x Droplets to Auditable Seurat v5 Objects, Replicate-Safe Composition & Loupe Exports*
 
-A practical Seurat pipeline for 10x Genomics single-cell RNA-seq data. It starts from Cell Ranger count matrices and produces an auditable Seurat object, QC reports, clustering diagnostics, marker tables, and annotation review sheets.
+[![Edition](https://img.shields.io/badge/branch-antigravitydev-6366f1?style=flat-square&logo=git&logoColor=white)](https://github.com/IkjotSidhu/scrna-pipeline/tree/antigravitydev)
+[![Platform](https://img.shields.io/badge/10x_Genomics-Cell_Ranger-0ea5e9?style=flat-square)](https://www.10xgenomics.com/)
+[![Engine](https://img.shields.io/badge/R_4.4-Seurat_v5_%C2%B7_SoupX_%C2%B7_scDblFinder_%C2%B7_Harmony-10b981?style=flat-square)](renv.lock)
+[![CI](https://img.shields.io/badge/CI-GitHub_Actions_%C2%B7_ShellCheck_%C2%B7_testthat-f59e0b?style=flat-square)](.github/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
-It is designed for mouse or human skin, gut, and PBMC datasets, but uses a general sample manifest so other 10x studies can be added without rewriting the workflow.
+![Antigravity Edition scRNA-seq Pipeline Workflow](assets/scrna-antigravity-banner.jpg)
 
-## What it does
+*One YAML config · Mandatory ambient RNA cleanup (`SoupX`/`DecontX`) & doublet removal (`scDblFinder`) · Replicate-safe composition, gene signatures & Loupe Browser exports · Isolated `renv` on Minerva HPC (Naik Lab).*
 
-1. Reads Cell Ranger filtered matrices and raw droplets when available.
-2. Removes ambient RNA with SoupX when raw droplets exist, otherwise DecontX.
-3. Calls and removes doublets with scDblFinder.
-4. Applies transparent cell-level QC rules and saves a ledger for every called cell.
-5. Runs Harmony automatically when an analysis group has more than one sequencing run.
-6. Generates table-first QC reports, visual QC reports by sample and sequencing run, and PCA/clustree diagnostics.
-7. Exports markers and a review sheet for broad and fine cell-type annotation.
+[**Quick Start**](#quick-start) · [**What's New in `antigravitydev`**](#whats-new-in-antigravitydev) · [**Architecture**](#architecture--workflow) · [**Recipes**](#recipes--configuration) · [**Output Layout**](#output-layout) · [**FAQ**](FAQ.md)
 
-## Quick start
+</div>
 
+---
+
+## What's New in `antigravitydev`
+
+This branch extends the core Naik Lab scRNA-seq pipeline with **four translational analytics & review stages**, **auto-scaled Minerva LSF scheduling**, a **searchable report hub**, and **CI-verified regression tests**:
+
+| Addition | Why It Matters |
+|---|---|
+| **Gene Signature Scoring (`signatures`)** | Score curated inline marker panels or `.gmt` gene sets (`Seurat::AddModuleScore`) with automatic symbol/Ensembl-ID resolution, cluster dotplots, and explicit per-signature status tables. |
+| **Replicate-Level Composition (`composition`)** | Tests which clusters or reviewed cell types expand/contract across conditions using empirical-logit or arcsin-sqrt linear models at the **biological sample (`sample_id`)** level (never pseudoreplicated cell counts), with paired donor consistency checks. |
+| **Fingerprinted Annotation Import (`annotate`)** | Embeds a SHA-256 `clustering_fingerprint`, cell counts, and top markers in `annotation_review.csv`. Running `Rscript run.R annotate <run-dir>` validates the fingerprint, writes `annotation_broad`/`annotation_fine` into `seurat.rds`, refreshes composition & Loupe files, and unlocks `report-biologist.html`. |
+| **10x Loupe Browser Exports (`loupe`)** | Losslessly strips merged `<library_id>_` prefixes back to original Cell Ranger barcodes and writes drag-and-drop `<library_id>_loupe_categories.csv` + `<library_id>_loupe_umap.csv` per capture. |
+| **Searchable Report Hub (`report.html`)** | Sticky navigation bar, instant client-side search filter across reports/tables/figures, status badges, inline analytics tables, and automatic `warnings.log` + LSF failure detection. |
+| **Auto-Scaled LSF Launcher (`run_pipeline.sh`)** | Preflight-validates config, manifest, and input paths (`-c`), auto-scales per-core memory from Cell Ranger `metrics_summary.csv`, supports dry-run `bsub` previews (`-n`), and local execution (`-l`). |
+| **Bug Fixes & CI** | Fixes the `cfg$integration$enabled` character-to-logical crash in `R/engine.R`, hashes all `R/*.R` files for watertight caching, and adds ShellCheck + Seurat-backed GitHub Actions CI. |
+
+---
+
+## Architecture & Workflow
+
+```mermaid
+flowchart LR
+    CFG["project.yml + samples.csv"] --> VAL["Preflight Validate & LSF Auto-Scale"]
+    VAL --> IMP["10x Import (H5 / MTX) & Raw Alignment"]
+    IMP --> AMB["Ambient Cleanup (SoupX / DecontX)"]
+    AMB --> DBL["Doublet Removal (scDblFinder) & Cell Ledger"]
+    DBL --> GRP["Group Merge, PCA & Auto-Harmony"]
+    GRP --> CLU["Clustering, Markers & Fingerprinted Review"]
+
+    subgraph Downstream["Downstream Analytics & Diagnostics"]
+      direction TB
+      SIG["Gene Signature Scoring (.gmt / YAML)"]
+      CMP["Replicate-Level Composition (logit / asin)"]
+      LOU["10x Loupe Browser Exports"]
+      DIA["Visual QC, PCA Elbow & 0.1–2.0 Clustree"]
+    end
+
+    CLU --> SIG
+    CLU --> CMP
+    CLU --> LOU
+    CLU --> DIA
+    SIG --> HUB["Searchable report.html Hub"]
+    CMP --> HUB
+    LOU --> HUB
+    DIA --> HUB
+```
+
+---
+
+## Quick Start
+
+### 1. Clone and restore the isolated environment
 ```bash
 git clone https://github.com/IkjotSidhu/scrna-pipeline.git
 cd scrna-pipeline
-R -e 'renv::restore()'
 ```
 
-### Minerva setup
+- **Minerva HPC (Rocky 9):**
+  ```bash
+  bash scripts/minerva_restore.sh
+  ```
+  Loads `R/4.4.1`, clears inherited `R_LIBS*` paths, and restores locked packages into this clone's isolated `renv` library. Do not set `SCRNA_R_LIB`.
+- **Standalone / Local:**
+  ```bash
+  R -e 'renv::restore()'
+  ```
 
-On Minerva, first make the environment from the locked package versions:
+### 2. Configure your project & manifest
+1. Copy and edit [`config/project.yml`](config/project.yml).
+2. Copy and edit [`config/samples.csv`](config/samples.csv) — one row per Cell Ranger capture (`library_id`, `sample_id`, `donor_id`, `species`, `tissue`, `condition`, `batch_id`, `reference_id`, `analysis_group`, `filtered_matrix`).
+   - Provide `raw_matrix` whenever available to enable **SoupX** (otherwise **DecontX** runs automatically).
+   - Provide `cell_metadata` (`barcode,capture_id`) for multiplexed libraries.
+   - Provide `cellranger_metrics` (`metrics_summary.csv`) to populate 10x library QC tables and enable **LSF memory auto-scaling**.
 
+### 3. Preflight-check, inspect QC, and launch
 ```bash
-git clone https://github.com/IkjotSidhu/scrna-pipeline.git
-cd scrna-pipeline
-bash scripts/minerva_restore.sh
+# 1. Validate config, manifest, paths & auto-scaled LSF memory plan
+bash run_pipeline.sh config/project.yml -c
+
+# 2. Inspect inputs first (qc-only mode)
+bash run_pipeline.sh config/project.yml -m qc          # submit via LSF
+# or locally: Rscript run.R qc config/project.yml
+
+# 3. Preview exact bsub command (dry-run) or submit the full run
+bash run_pipeline.sh config/project.yml -n -m run
+bash run_pipeline.sh config/project.yml -m run
 ```
 
-The setup loads the required `R/4.4.1` module, clears inherited `R_LIBS*`
-paths, and uses this clone's `renv` library and cache. This prevents packages
-from a non-editable shared library or a user's unrelated R library from being
-silently mixed into the run. Do not set `SCRNA_R_LIB` for this pipeline.
+---
 
-1. Copy and edit [config/project.yml](config/project.yml).
-2. Copy and edit [config/samples.csv](config/samples.csv), with one row per Cell Ranger matrix.
-3. Inspect the input first:
+## Check These First
 
+| Artifact | What It Verifies |
+|---|---|
+| `results/run-<id>/report.html` | Searchable hub: run status, LSF/warning diagnostics, retention & analytics summaries |
+| `results/run-<id>/report-bioinformatics.html` | Table-first cell retention, QC policy, doublet/mito flags, and Cell Ranger metrics |
+| `results/run-<id>/report-qc-by-sample.html` | UMI-vs-gene complexity, histograms, and violins per biological sample |
+| `results/run-<id>/report-downstream-diagnostics.html` | PC variance elbow plots and `clustree` sweep across resolutions `0.1–2.0` |
+| `results/run-<id>/groups/<group>/annotation_review.csv` | SHA-256 fingerprinted cluster review sheet with cell counts & top markers |
+| `results/run-<id>/groups/<group>/composition/composition_results.csv` | Sample-level differential abundance & paired donor consistency |
+| `results/run-<id>/groups/<group>/loupe/*_loupe_categories.csv` | Drag-and-drop overlays ready for 10x Loupe Browser |
+
+---
+
+## Recipes & Configuration
+
+### Everyday CLI workflows
 ```bash
-Rscript run.R qc config/project.yml
-```
+# Fast preflight validation without running analysis
+Rscript run.R validate config/project.yml
+bash run_pipeline.sh config/project.yml -c
 
-4. After reviewing the input report, run the full pipeline:
-
-```bash
-Rscript run.R run config/project.yml
-```
-
-## Everyday commands
-
-```bash
-Rscript run.R report /path/to/results/run-<id>
+# Generate companion visual QC & PCA/clustree diagnostics
 Rscript run.R qc-plots /path/to/results/run-<id>
 Rscript run.R diagnostics /path/to/results/run-<id>
+
+# Re-run downstream analytics (signatures, composition, Loupe) or rebuild reports
+Rscript run.R analytics /path/to/results/run-<id>
+Rscript run.R report /path/to/results/run-<id>
+
+# Apply reviewed annotations after editing annotation_review.csv
+Rscript run.R annotate /path/to/results/run-<id>
 ```
 
-For Minerva, run the setup once, then copy [scripts/submit_lsf.sh](scripts/submit_lsf.sh), fill in its placeholders, and submit it with `bsub`. The job template applies the same clean environment automatically.
+### Score custom gene signatures
+```yaml
+signatures:
+  enabled: true
+  sets:
+    Stem_Crypt: [LGR5, OLFM4, ASCL2, RGMB]
+    Inflammatory_Myeloid: [IL1B, TNF, CXCL8, S100A8, S100A9]
+  gmt_file: null                # or point to a versioned .gmt file
+  min_genes: 2
+  ctrl: 50
+```
 
-## Input manifest
+### Replicate-level differential composition
+```yaml
+composition:
+  enabled: true
+  transform: logit              # logit | asin
+  min_cells_per_sample: 50
+  condition_col: condition
+  reference: control
+  covariates: [donor_id]        # optional paired donor or batch adjustment
+```
 
-`config/samples.csv` records sample metadata and paths. Required fields include `library_id`, `sample_id`, `species`, `tissue`, `condition`, `batch_id`, `analysis_group`, and `filtered_matrix`.
+### Import clusters, annotations & UMAP into 10x Loupe Browser
+1. Open your Cell Ranger `.cloupe` file in Loupe Browser.
+2. **Categories:** *Import Categories* → select `groups/<group>/loupe/<library_id>_loupe_categories.csv`.
+3. **UMAP:** *Import Projections* → select `groups/<group>/loupe/<library_id>_loupe_umap.csv`.
 
-- Use `raw_matrix` whenever available. It enables SoupX.
-- Use `cell_metadata` with `barcode,capture_id` for multiplexed libraries.
-- Keep biological samples in `sample_id`; put sequencing runs in `batch_id`.
-- Libraries in the same `analysis_group` are analyzed together only when their species and reference are compatible.
+### Minerva LSF auto-scaling
+```yaml
+lsf:
+  account: acc_naiklab
+  queue: premium
+  cores: 4
+  walltime: "04:00"
+  mem_mb: 16000
+  auto_scale_mem: true
+  scale_baseline_cells: 50000
+  max_mem_scale: 4
+```
 
-## Results
+---
+
+## Output Layout
 
 ```text
 results/run-<id>/
-├── report.html                         # report index
-├── report-bioinformatics.html          # QC, retention, Cell Ranger metrics
-├── report-qc-by-sample.html            # visual QC by biological sample
-├── report-qc-by-sequencing-run.html    # visual QC by sequencing run
-├── report-downstream-diagnostics.html  # PCA and clustree review
-├── groups/<analysis-group>/seurat.rds  # final Seurat object
-├── groups/<analysis-group>/markers.csv
-├── groups/<analysis-group>/annotation_review.csv
-└── libraries/<library>/cell_ledger.csv # every called cell and its QC decision
+├── report.html                              # searchable single-page report hub
+├── report-bioinformatics.html               # table-first QC, retention & Cell Ranger metrics
+├── report-biologist.html                    # reviewed biological summary (unlocked via annotate)
+├── report-qc-by-sample.html                 # visual QC by biological sample
+├── report-qc-by-sequencing-run.html         # visual QC by sequencing run
+├── report-downstream-diagnostics.html       # PCA elbow & 0.1–2.0 clustree sweep
+├── groups/<analysis-group>/
+│   ├── seurat.rds                           # RNA (ambient-corrected) + RNA_observed (raw singlets)
+│   ├── markers.csv                          # Wilcoxon cluster markers with feature_id & symbol
+│   ├── annotation_review.csv                # SHA-256 fingerprinted review sheet
+│   ├── signatures/                          # signature_status.csv, scores, by_cluster, dotplot
+│   ├── composition/                         # sample-level composition_results.csv & effect plot
+│   └── loupe/                               # <library_id>_loupe_categories.csv & _loupe_umap.csv
+├── libraries/<library>/
+│   ├── cell_ledger.csv                      # every called cell and its QC/doublet decision
+│   ├── singlets.rds                         # per-library retained singlets
+│   └── processing_status.json
+└── resolved_config.json · samples.csv · provenance.json · sessionInfo.txt · warnings.log
 ```
 
-The final object retains ambient-corrected values in `RNA` and observed retained-cell counts in `RNA_observed`.
+---
 
-## Repository map
+## Requirements & Testing
 
-| Folder | Contents |
-|---|---|
-| `config/` | Project and manifest templates |
-| `R/` | Pipeline implementation |
-| `scripts/` | Generic LSF template and benchmark downloader |
-| `benchmarks/` | Public benchmark registry and example configuration |
-| `docs/` | Benchmark notes and QC evidence |
-| `tests/` | Configuration, import, and report tests |
-
-Read [FAQ.md](FAQ.md) for ambient RNA, doublets, mitochondrial RNA, batch correction, and clustering. Benchmark sources are listed in [docs/BENCHMARK_DATASETS.md](docs/BENCHMARK_DATASETS.md).
-
-## Branches
-
-`dev` is the active development branch. `main` is the reviewed release branch.
+- **Minerva HPC:** `R/4.4.1` via `scripts/minerva_restore.sh` and `scripts/minerva_r_env.sh`.
+- **Standalone / Portable:** Restore exact package versions anywhere via `renv::restore()` using [`renv.lock`](renv.lock).
+- **Regression Suite:** Run syntax checks and all unit/integration suites with:
+  ```bash
+  Rscript tests/run_tests.R
+  ```
+- **Further Reading:** See [**FAQ.md**](FAQ.md) for ambient RNA, doublets, replicate-safe composition, fingerprinted annotations, and Loupe exports. Benchmark sources are listed in [docs/BENCHMARK_DATASETS.md](docs/BENCHMARK_DATASETS.md).
