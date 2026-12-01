@@ -58,6 +58,7 @@ jobs:
           Rscript run.R validate "$TMP_PROJ/project.yml"
           bash run_pipeline.sh "$TMP_PROJ/project.yml" -c
           bash run_pipeline.sh "$TMP_PROJ/project.yml" -n -m run
+          bash run_pipeline.sh "$TMP_PROJ/project.yml" -n -t 0.1
           rm -rf "$TMP_PROJ"
 
       - name: Run R syntax and regression test suite

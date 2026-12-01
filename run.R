@@ -2,7 +2,7 @@
 args <- commandArgs(trailingOnly = TRUE)
 script_arg <- grep("^--file=", commandArgs(), value = TRUE)[1]
 root <- dirname(normalizePath(sub("^--file=", "", script_arg), mustWork = TRUE))
-for (file in c("config.R", "import.R", "process.R", "report.R", "qc_visual_report.R", "downstream_diagnostics.R", "downstream_analytics.R", "engine.R")) source(file.path(root, "R", file))
+for (file in c("config.R", "import.R", "process.R", "report.R", "qc_visual_report.R", "downstream_diagnostics.R", "downstream_analytics.R", "advanced_analytics.R", "engine.R")) source(file.path(root, "R", file))
 valid_cmds <- c("validate", "qc", "run", "report", "qc-plots", "diagnostics", "analytics", "annotate")
 if (length(args) != 2 || !args[1] %in% valid_cmds) {
   cat("Usage: Rscript run.R validate|qc|run config/project.yml\n",

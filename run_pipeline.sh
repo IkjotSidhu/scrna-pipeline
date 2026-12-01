@@ -17,6 +17,7 @@ Usage: bash run_pipeline.sh <config.yml> [options]
 
 Options:
   -m <mode>   Pipeline mode: qc | run (default: run)
+  -t <frac>   Smoke-test mode: subsample fraction (0 < frac <= 1) per library -> <output>_test/
   -c          Preflight check only: validate config, manifest, paths, and LSF memory plan
   -n          Dry-run: print exact bsub command without submitting
   -l          Run locally instead of submitting via LSF bsub
@@ -36,6 +37,7 @@ fi
 
 CONFIG=""
 MODE="run"
+TEST_FRACTION=""
 CHECK_ONLY=0
 DRY_RUN=0
 LOCAL_RUN=0
@@ -52,6 +54,14 @@ while [[ $# -gt 0 ]]; do
         exit 2
       fi
       MODE="$2"
+      shift 2
+      ;;
+    -t)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: -t requires a fraction in (0, 1] (e.g. 0.1)" >&2
+        exit 2
+      fi
+      TEST_FRACTION="$2"
       shift 2
       ;;
     -c)
@@ -83,6 +93,10 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -n "$TEST_FRACTION" ]]; then
+  export SCRNA_TEST_FRACTION="$TEST_FRACTION"
+fi
 
 if [[ -z "$CONFIG" ]]; then
   echo "Error: missing config YAML path" >&2
@@ -150,6 +164,11 @@ read -r PROJECT OUTPUT_DIR ACCOUNT QUEUE CORES WALLTIME MEM_MB < <(
 LOG_DIR="${OUTPUT_DIR}/logs"
 JOB_NAME="scrna_${PROJECT}_${MODE}"
 
+ENV_STR="all, SCRNA_PIPELINE_DIR=${PIPELINE_DIR}, SCRNA_CONFIG=${CONFIG_ABS}, SCRNA_MODE=${MODE}"
+if [[ -n "$TEST_FRACTION" ]]; then
+  ENV_STR="${ENV_STR}, SCRNA_TEST_FRACTION=${TEST_FRACTION}"
+fi
+
 BSUB_CMD=(
   bsub
   -P "$ACCOUNT"
@@ -161,7 +180,7 @@ BSUB_CMD=(
   -J "$JOB_NAME"
   -oo "${LOG_DIR}/${JOB_NAME}-%J.out"
   -eo "${LOG_DIR}/${JOB_NAME}-%J.err"
-  -env "all, SCRNA_PIPELINE_DIR=${PIPELINE_DIR}, SCRNA_CONFIG=${CONFIG_ABS}, SCRNA_MODE=${MODE}"
+  -env "$ENV_STR"
 )
 
 if [[ "$DRY_RUN" -eq 1 ]]; then

@@ -50,6 +50,9 @@ estimate_memory_scale <- function(cfg, samples) {
   if (found == 0L) {
     return(list(scale = 1, estimated_cells = NA_real_, libraries_with_metrics = 0L))
   }
+  if (!is.null(cfg$test_fraction) && is.finite(cfg$test_fraction) && cfg$test_fraction < 1) {
+    total <- total * cfg$test_fraction
+  }
   baseline <- cfg$lsf$scale_baseline_cells
   max_scale <- cfg$lsf$max_mem_scale
   scale <- min(max_scale, max(1, total / baseline))
@@ -88,8 +91,11 @@ validate_project <- function(config_path, mode = "run") {
   samples <- read_manifest(cfg)
   plan <- plan_lsf_resources(cfg, samples, mode = mode)
   groups <- split(samples, samples$analysis_group)
-  cat("Project:", cfg$project, "\n")
+  cat("Project:", cfg$project,
+      if (!is.null(cfg$test_fraction) && cfg$test_fraction < 1) paste0(" [SMOKE TEST: ", round(100 * cfg$test_fraction, 1), "%]") else "",
+      "\n")
   cat("Config:", cfg$config_path, "\n")
+  cat("Output:", cfg$output, "\n")
   cat("Libraries:", nrow(samples), "| Samples:", length(unique(samples$sample_id)),
       "| Analysis groups:", length(groups), "\n")
   for (g in names(groups)) {
@@ -672,18 +678,43 @@ run_downstream_analytics <- function(run_dir) {
   group_root <- file.path(run_dir, "groups")
   groups <- list.dirs(group_root, recursive = FALSE, full.names = FALSE)
   if (!length(groups)) abort("No analyzed groups found in ", run_dir)
+  if (exists("run_ambient_doublet_diagnostics", mode = "function")) {
+    run_ambient_doublet_diagnostics(run_dir)
+  }
   summary_out <- list()
   for (g in groups) {
     gdir <- file.path(group_root, g)
     rds_path <- file.path(gdir, "seurat.rds")
     if (!file.exists(rds_path)) next
     obj <- readRDS(rds_path)
+    if (exists("run_cell_state_qc", mode = "function")) {
+      cs_res <- run_cell_state_qc(obj, cfg, file.path(gdir, "cell_state_qc"))
+      obj <- cs_res$object
+      atomic_rds(obj, rds_path)
+    }
+    if (exists("run_secondary_cluster_qc", mode = "function")) {
+      run_secondary_cluster_qc(obj, file.path(gdir, "secondary_qc"))
+    }
+    if (exists("run_integration_audit", mode = "function")) {
+      run_integration_audit(obj, cfg, file.path(gdir, "integration_audit"))
+    }
     sig_res <- run_group_signatures(obj, cfg, file.path(gdir, "signatures"))
     comp_res <- run_group_composition(obj, cfg, file.path(gdir, "composition"))
+    pb_res <- if (exists("run_group_pseudobulk_de", mode = "function")) {
+      run_group_pseudobulk_de(obj, cfg, file.path(gdir, "pseudobulk_de"))
+    } else list(results = data.frame())
+    pw_res <- if (exists("run_group_pathways", mode = "function")) {
+      run_group_pathways(pb_res$results, cfg, file.path(gdir, "pathways"))
+    } else list(results = data.frame())
     loupe_res <- if (isTRUE(cfg$loupe$enabled)) run_group_loupe(obj, file.path(gdir, "loupe")) else data.frame()
+    if (exists("run_group_exports", mode = "function")) {
+      run_group_exports(obj, cfg, file.path(gdir, "exports"))
+    }
     summary_out[[g]] <- list(
       signatures_scored = sum(sig_res$status$status == "scored", na.rm = TRUE),
       composition_tests = nrow(comp_res$results),
+      pseudobulk_de_genes = nrow(pb_res$results),
+      pathways_tested = nrow(pw_res$results),
       loupe_libraries = nrow(loupe_res)
     )
   }

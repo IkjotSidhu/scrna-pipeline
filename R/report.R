@@ -230,17 +230,38 @@ write_reports <- function(run_dir, data_file = "report_data.rds", plot_dir = "pl
              html_escape(rel_path), '" alt="', html_escape(title), '"></a><figcaption>', html_escape(paste(g, "—", title)), '</figcaption></figure>')
     }
     g_items <- c(g_items,
+      add_csv("secondary_qc/cluster_qc_summary.csv", "Secondary per-cluster QC summary"),
+      add_img("secondary_qc/cluster_qc_boxplots.png", "Secondary per-cluster QC boxplots"),
+      add_csv("cell_state_qc/cell_state_qc_by_cluster.csv", "Cell-cycle & tissue-dissociation stress QC by cluster"),
+      add_csv("integration_audit/integration_audit.csv", "Integration audit (k-NN batch & condition entropy)"),
+      add_img("integration_audit/integration_audit_umap.png", "Integration audit UMAP comparison"),
       add_csv("signatures/signature_status.csv", "Gene signature scoring status"),
       add_csv("signatures/signature_by_cluster.csv", "Gene signature scores by cluster"),
       add_img("signatures/signature_dotplot.png", "Gene signature dotplot"),
       add_csv("composition/composition_status.csv", "Differential composition status"),
       add_csv("composition/composition_results.csv", "Replicate-level differential composition results"),
       add_img("composition/composition_effect_plot.png", "Differential composition effect plot"),
+      add_csv("pseudobulk_de/pseudobulk_de_status.csv", "Pseudobulk DE status & skip reasons"),
+      add_csv("pseudobulk_de/pseudobulk_de_results.csv", "Replicate-level pseudobulk DE top results"),
+      add_img("pseudobulk_de/pseudobulk_pca.png", "Sample-level pseudobulk PCA"),
+      add_img("pseudobulk_de/pseudobulk_volcano.png", "Pseudobulk DE volcano plots"),
+      add_csv("pathways/pathway_status.csv", "Preranked pathway enrichment status"),
+      add_csv("pathways/pathway_results.csv", "Preranked pathway enrichment results"),
       add_csv("loupe/loupe_export_manifest.csv", "10x Loupe Browser export manifest"))
     if (length(g_items)) {
       analytics_parts <- c(analytics_parts, paste0('<h3>Analysis group: ', html_escape(g), '</h3>', paste(g_items, collapse = "")))
     }
   }
+  amb_file <- file.path(run_dir, "ambient_doublet_summary.csv")
+  amb_html <- if (file.exists(amb_file)) {
+    adf <- tryCatch(utils::read.csv(amb_file, check.names = FALSE, stringsAsFactors = FALSE), error = function(e) data.frame())
+    if (nrow(adf)) paste0('<details class="searchable" data-search="ambient doublet contamination soupx decontx"><summary>Ambient RNA &amp; doublet diagnostics (',
+                          nrow(adf), ' libraries)</summary><p><a href="ambient_doublet_summary.csv">Download CSV</a></p>',
+                          html_table(adf, 40L), '</details>') else ''
+  } else ''
+  tf_badge <- if (!is.null(bundle$config$test_fraction) && is.finite(bundle$config$test_fraction) && bundle$config$test_fraction < 1) {
+    paste0(' <span class="badge b-miss">SMOKE TEST ', round(100 * bundle$config$test_fraction, 1), '%</span>')
+  } else ''
 
   # Log & warning diagnostics
   log_info <- if (exists("inspect_run_logs", mode = "function")) inspect_run_logs(run_dir) else list(warning_count = 0L, warnings = character(), lsf_failed_logs = character())
@@ -271,12 +292,12 @@ write_reports <- function(run_dir, data_file = "report_data.rds", plot_dir = "pl
     if (length(analytics_parts)) '<a class="pill" href="#analytics">Analytics</a> ' else '',
     '<a class="pill" href="#logs">Logs</a> <a class="pill" href="#provenance">Provenance</a></div>',
     '<input id="scrna-filter" type="search" placeholder="Filter reports, tables &amp; figures..." aria-label="Filter reports, tables and figures"></header>',
-    '<h1>', html_escape(bundle$project), ' <span class="badge ', st_cls, '">', html_escape(st_val), '</span></h1>',
+    '<h1>', html_escape(bundle$project), ' <span class="badge ', st_cls, '">', html_escape(st_val), '</span>', tf_badge, '</h1>',
     '<p class="notice">Mode: <strong>', html_escape(bundle$mode), '</strong> · Generated ', html_escape(format(Sys.time())),
     '. Review the table-first bioinformatics report and visual QC diagnostics before biological interpretation.</p>',
     '<section id="reports"><h2>Reports</h2><div class="card-grid">', paste(companion_cards, collapse = ""), '</div></section>',
     '<section id="retention" class="searchable" data-search="cell retention filtering singlets doublets"><h2>Cell retention overview</h2>',
-    html_table(retention), '</section>',
+    html_table(retention), amb_html, '</section>',
     if (length(analytics_parts)) paste0('<section id="analytics"><h2>Downstream analytics</h2>', paste(analytics_parts, collapse = ""), '</section>') else '',
     '<section id="logs"><h2>Run &amp; LSF diagnostics</h2>', paste(log_html, collapse = ""), '</section>',
     '<section id="provenance"><h2>Provenance</h2><p>',

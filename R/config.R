@@ -52,7 +52,7 @@ read_config <- function(path, require_seurat = FALSE) {
   }
   path <- normalizePath(path, mustWork = TRUE)
   defaults <- list(project = "scrna", samples = "samples.csv", output = "../results",
-    seed = 42L, workers = 1L, future_max_gb = 4,
+    seed = 42L, workers = 1L, future_max_gb = 4, test_fraction = NULL,
     qc = list(min_counts = 500, min_features = 200, high_features_review = 10000,
               max_mt_percent = 25, preliminary_min_features = 50),
     ambient = list(method = "auto"),
@@ -64,11 +64,27 @@ read_config <- function(path, require_seurat = FALSE) {
     signatures = list(enabled = FALSE, sets = list(), gmt_file = NULL, min_genes = 2L, ctrl = 50L),
     composition = list(enabled = TRUE, transform = "logit", min_cells_per_sample = 50L,
                        condition_col = "condition", reference = NULL, covariates = character()),
+    pseudobulk_de = list(enabled = TRUE, assay = "RNA_observed", condition_col = "condition",
+                         reference = NULL, covariates = character(), covariate_policy = "strict",
+                         min_cells_per_sample = 20L, min_samples_per_group = 2L, min_count_sum = 10L),
+    pathways = list(enabled = FALSE, gmt_file = NULL, min_size = 10L, max_size = 500L),
+    cell_state_qc = list(enabled = TRUE),
+    integration_audit = list(enabled = TRUE, k_neighbors = 30L),
     loupe = list(enabled = TRUE),
+    export = list(seurat_slim = TRUE, scanpy_bundle = TRUE),
     lsf = list(account = "acc_naiklab", queue = "premium", cores = 4L, walltime = "04:00",
                mem_mb = 16000L, auto_scale_mem = TRUE, scale_baseline_cells = 50000L,
                max_mem_scale = 4, max_total_mem_mb = 512000L))
   cfg <- merge_settings(defaults, yaml::read_yaml(path))
+  env_tf <- Sys.getenv("SCRNA_TEST_FRACTION", "")
+  if (nzchar(env_tf)) {
+    val_tf <- suppressWarnings(as.numeric(env_tf))
+    if (!is.finite(val_tf) || val_tf <= 0 || val_tf > 1) abort("Invalid SCRNA_TEST_FRACTION: ", env_tf)
+    cfg$test_fraction <- val_tf
+  }
+  if (!is.null(cfg$test_fraction)) {
+    number(cfg$test_fraction, "test_fraction", 0.001, 1)
+  }
   for (key in c("project", "samples", "output"))
     if (!is.character(cfg[[key]]) || length(cfg[[key]]) != 1 || !nzchar(cfg[[key]])) abort("Invalid ", key)
   for (key in c("seed", "workers")) number(cfg[[key]], key, if (key == "seed") 0 else 1, integer = TRUE)
@@ -111,8 +127,36 @@ read_config <- function(path, require_seurat = FALSE) {
       (!is.character(cfg$composition$reference) || length(cfg$composition$reference) != 1 || !nzchar(cfg$composition$reference)))
     abort("Invalid composition.reference")
   cfg$composition$covariates <- if (is.null(cfg$composition$covariates)) character() else as.character(unlist(cfg$composition$covariates))
-  # Loupe
+  # Pseudobulk DE
+  flag_bool(cfg$pseudobulk_de$enabled, "pseudobulk_de.enabled")
+  choice(cfg$pseudobulk_de$assay, "pseudobulk_de.assay", c("RNA_observed", "RNA"))
+  choice(cfg$pseudobulk_de$covariate_policy, "pseudobulk_de.covariate_policy", c("strict", "drop"))
+  number(cfg$pseudobulk_de$min_cells_per_sample, "pseudobulk_de.min_cells_per_sample", 1, integer = TRUE)
+  number(cfg$pseudobulk_de$min_samples_per_group, "pseudobulk_de.min_samples_per_group", 2, integer = TRUE)
+  number(cfg$pseudobulk_de$min_count_sum, "pseudobulk_de.min_count_sum", 1, integer = TRUE)
+  if (!is.character(cfg$pseudobulk_de$condition_col) || length(cfg$pseudobulk_de$condition_col) != 1 || !nzchar(cfg$pseudobulk_de$condition_col))
+    abort("Invalid pseudobulk_de.condition_col")
+  if (!is.null(cfg$pseudobulk_de$reference) &&
+      (!is.character(cfg$pseudobulk_de$reference) || length(cfg$pseudobulk_de$reference) != 1 || !nzchar(cfg$pseudobulk_de$reference)))
+    abort("Invalid pseudobulk_de.reference")
+  cfg$pseudobulk_de$covariates <- if (is.null(cfg$pseudobulk_de$covariates)) character() else as.character(unlist(cfg$pseudobulk_de$covariates))
+  # Pathways
+  flag_bool(cfg$pathways$enabled, "pathways.enabled")
+  number(cfg$pathways$min_size, "pathways.min_size", 2, integer = TRUE)
+  number(cfg$pathways$max_size, "pathways.max_size", cfg$pathways$min_size, integer = TRUE)
+  if (!is.null(cfg$pathways$gmt_file)) {
+    if (!is.character(cfg$pathways$gmt_file) || length(cfg$pathways$gmt_file) != 1 || !nzchar(cfg$pathways$gmt_file))
+      abort("Invalid pathways.gmt_file")
+    cfg$pathways$gmt_file <- absolute(cfg$pathways$gmt_file, dirname(path))
+    if (!file.exists(cfg$pathways$gmt_file)) abort("Missing pathways.gmt_file: ", cfg$pathways$gmt_file)
+  }
+  # Cell-state QC, integration audit, Loupe, exports
+  flag_bool(cfg$cell_state_qc$enabled, "cell_state_qc.enabled")
+  flag_bool(cfg$integration_audit$enabled, "integration_audit.enabled")
+  number(cfg$integration_audit$k_neighbors, "integration_audit.k_neighbors", 2, integer = TRUE)
   flag_bool(cfg$loupe$enabled, "loupe.enabled")
+  flag_bool(cfg$export$seurat_slim, "export.seurat_slim")
+  flag_bool(cfg$export$scanpy_bundle, "export.scanpy_bundle")
   # LSF scheduling & auto-scaling
   for (key in c("account", "queue", "walltime"))
     if (!is.character(cfg$lsf[[key]]) || length(cfg$lsf[[key]]) != 1 || !nzchar(cfg$lsf[[key]]))
@@ -125,6 +169,9 @@ read_config <- function(path, require_seurat = FALSE) {
   number(cfg$lsf$max_total_mem_mb, "lsf.max_total_mem_mb", 1000, integer = TRUE)
   cfg$samples <- absolute(cfg$samples, dirname(path))
   cfg$output <- absolute(cfg$output, dirname(path))
+  if (!is.null(cfg$test_fraction) && cfg$test_fraction < 1 && !grepl("_test$", cfg$output)) {
+    cfg$output <- paste0(cfg$output, "_test")
+  }
   cfg$config_path <- path
   cfg
 }

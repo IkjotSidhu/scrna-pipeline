@@ -67,8 +67,14 @@ run_pipeline <- function(config_path, mode, pipeline_root) {
     message("Processing capture ", id, " (", i, "/", nrow(samples), ")")
     library_dir <- file.path(run_dir, "libraries", id)
     dir.create(library_dir, recursive = TRUE, showWarnings = FALSE)
-    import_key <- key("import", row, input_hashes[[id]])
-    dat <- cached(import_key, cache_dir, function() import_library(row))
+    import_key <- key("import", row, input_hashes[[id]], cfg$test_fraction)
+    dat <- cached(import_key, cache_dir, function() {
+      imported <- import_library(row)
+      if (!is.null(cfg$test_fraction) && cfg$test_fraction < 1) {
+        imported <- subsample_imported_library(imported, cfg$test_fraction, seed = cfg$seed)
+      }
+      imported
+    })
     utils::write.csv(dat$features, file.path(library_dir, "features.csv"), row.names = FALSE)
     utils::write.csv(dat$qc, file.path(library_dir, "qc_original.csv"), row.names = FALSE)
     write_json(dat$excluded_modalities, file.path(library_dir, "excluded_modalities.json"))
@@ -119,6 +125,7 @@ run_pipeline <- function(config_path, mode, pipeline_root) {
     rm(dat)
     gc(verbose = FALSE)
   }
+  if (mode == "run") run_ambient_doublet_diagnostics(run_dir)
   embeddings <- list()
   analytics_summary <- list()
   if (mode == "run") for (group in unique(samples$analysis_group)) {
@@ -129,6 +136,9 @@ run_pipeline <- function(config_path, mode, pipeline_root) {
     group_dir <- file.path(run_dir, "groups", group)
     dir.create(group_dir, recursive = TRUE, showWarnings = FALSE)
     result$object@misc$run_key <- run_key
+    # Diagnostic cell-cycle & tissue-dissociation stress scoring (attaches metadata, never filters)
+    cs_res <- run_cell_state_qc(result$object, cfg, file.path(group_dir, "cell_state_qc"))
+    result$object <- cs_res$object
     atomic_rds(result$object, file.path(group_dir, "seurat.rds"))
     utils::write.csv(result$markers, file.path(group_dir, "markers.csv"), row.names = FALSE)
     utils::write.csv(result$annotation_review, file.path(group_dir, "annotation_review.csv"), row.names = FALSE)
@@ -148,12 +158,19 @@ run_pipeline <- function(config_path, mode, pipeline_root) {
         condition = metadata$condition,
         cluster = metadata[[paste0(prefix, "_clusters")]])
     }
+    run_secondary_cluster_qc(result$object, file.path(group_dir, "secondary_qc"))
+    run_integration_audit(result$object, cfg, file.path(group_dir, "integration_audit"))
     sig_res <- run_group_signatures(result$object, cfg, file.path(group_dir, "signatures"))
     comp_res <- run_group_composition(result$object, cfg, file.path(group_dir, "composition"))
+    pb_res <- run_group_pseudobulk_de(result$object, cfg, file.path(group_dir, "pseudobulk_de"))
+    pw_res <- run_group_pathways(pb_res$results, cfg, file.path(group_dir, "pathways"))
     loupe_res <- if (isTRUE(cfg$loupe$enabled)) run_group_loupe(result$object, file.path(group_dir, "loupe")) else data.frame()
+    run_group_exports(result$object, cfg, file.path(group_dir, "exports"))
     analytics_summary[[group]] <- list(
       signatures_scored = sum(sig_res$status$status == "scored", na.rm = TRUE),
       composition_tests = nrow(comp_res$results),
+      pseudobulk_de_genes = nrow(pb_res$results),
+      pathways_tested = nrow(pw_res$results),
       loupe_libraries = nrow(loupe_res)
     )
   }
@@ -165,7 +182,8 @@ run_pipeline <- function(config_path, mode, pipeline_root) {
     cellranger_metrics = if (length(report_cellranger)) do.call(rbind, report_cellranger) else data.frame(),
     embeddings = embeddings), file.path(run_dir, "report_data.rds"))
   write_json(list(status = if (mode == "qc") "qc_only" else "completed", mode = mode,
-    ambient_completed = mode == "run", doublet_removal_completed = mode == "run"), status_path)
+    ambient_completed = mode == "run", doublet_removal_completed = mode == "run",
+    test_fraction = cfg$test_fraction), status_path)
   write_reports(run_dir)
   success <- TRUE
   message("Results: ", run_dir)
