@@ -18,7 +18,7 @@ cached <- function(key, cache_dir, compute) {
 }
 run_pipeline <- function(config_path, mode, pipeline_root) {
   choice(mode, "mode", c("qc", "run"))
-  cfg <- read_config(config_path)
+  cfg <- read_config(config_path, require_seurat = TRUE)
   samples <- read_manifest(cfg)
   # Required dependencies are checked before expensive import/analysis.
   if (mode == "run") {
@@ -40,7 +40,7 @@ run_pipeline <- function(config_path, mode, pipeline_root) {
     as.list(tools::md5sum(files))
   })
   names(input_hashes) <- samples$library_id
-  code_files <- file.path(pipeline_root, "R", c("config.R", "import.R", "process.R", "report.R", "engine.R"))
+  code_files <- sort(list.files(file.path(pipeline_root, "R"), pattern = "\\.R$", full.names = TRUE))
   code_hash <- tools::md5sum(code_files)
   packages <- c("Seurat", "SeuratObject", "Matrix", "SoupX", "decontX", "scDblFinder", "SingleCellExperiment", "BiocParallel", "digest", "yaml", "jsonlite")
   versions <- setNames(lapply(packages, function(p) if (requireNamespace(p, quietly = TRUE)) as.character(utils::packageVersion(p)) else "not installed"), packages)
@@ -120,6 +120,7 @@ run_pipeline <- function(config_path, mode, pipeline_root) {
     gc(verbose = FALSE)
   }
   embeddings <- list()
+  analytics_summary <- list()
   if (mode == "run") for (group in unique(samples$analysis_group)) {
     ids <- samples$library_id[samples$analysis_group == group]
     message("Analyzing group ", group)
@@ -132,7 +133,11 @@ run_pipeline <- function(config_path, mode, pipeline_root) {
     utils::write.csv(result$markers, file.path(group_dir, "markers.csv"), row.names = FALSE)
     utils::write.csv(result$annotation_review, file.path(group_dir, "annotation_review.csv"), row.names = FALSE)
     prefixes <- "baseline"
-    if (cfg$integration$enabled) prefixes <- c(prefixes, cfg$integration$method)
+    integ_method <- result$object@misc$pipeline$integration_method
+    if (!is.null(integ_method) && integ_method != "none" &&
+        paste0("umap.", integ_method) %in% names(result$object@reductions)) {
+      prefixes <- c(prefixes, integ_method)
+    }
     for (prefix in prefixes) {
       coordinates <- SeuratObject::Embeddings(result$object[[paste0("umap.", prefix)]])
       colnames(coordinates) <- c("UMAP_1", "UMAP_2")
@@ -143,7 +148,16 @@ run_pipeline <- function(config_path, mode, pipeline_root) {
         condition = metadata$condition,
         cluster = metadata[[paste0(prefix, "_clusters")]])
     }
+    sig_res <- run_group_signatures(result$object, cfg, file.path(group_dir, "signatures"))
+    comp_res <- run_group_composition(result$object, cfg, file.path(group_dir, "composition"))
+    loupe_res <- if (isTRUE(cfg$loupe$enabled)) run_group_loupe(result$object, file.path(group_dir, "loupe")) else data.frame()
+    analytics_summary[[group]] <- list(
+      signatures_scored = sum(sig_res$status$status == "scored", na.rm = TRUE),
+      composition_tests = nrow(comp_res$results),
+      loupe_libraries = nrow(loupe_res)
+    )
   }
+  if (length(analytics_summary)) write_json(analytics_summary, file.path(run_dir, "analytics_summary.json"))
   summary <- do.call(rbind, summaries)
   utils::write.csv(summary, file.path(run_dir, "capture_summary.csv"), row.names = FALSE)
   atomic_rds(list(project = cfg$project, mode = mode, config = cfg, summary = summary,

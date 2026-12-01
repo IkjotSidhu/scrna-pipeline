@@ -1,21 +1,38 @@
 #!/usr/bin/env bash
-# Replace every placeholder before submission. Resource values require confirmation.
-#BSUB -P <ACCOUNT>
-#BSUB -q <QUEUE>
-#BSUB -n <CORES>
-#BSUB -W <HH:MM>
-#BSUB -R "rusage[mem=<MEM_MB_PER_CORE>]"
+# =============================================================================
+# LSF job body for scrna-pipeline (Minerva / Rocky 9).
+# Normally submitted via run_pipeline.sh, which sets SCRNA_PIPELINE_DIR,
+# SCRNA_CONFIG, and SCRNA_MODE and auto-scales memory from metrics_summary.csv.
+# =============================================================================
+#BSUB -P acc_naiklab
+#BSUB -q premium
+#BSUB -n 4
+#BSUB -W 04:00
+#BSUB -R "rusage[mem=16000]"
 #BSUB -R "span[hosts=1]"
-#BSUB -J scrna-pilot
+#BSUB -J scrna-pipeline
 #BSUB -oo logs/scrna-%J.out
 #BSUB -eo logs/scrna-%J.err
-set -euo pipefail
-PIPELINE_DIR="/REPLACE/project/scrna-pipeline"
-CONFIG_PATH="/REPLACE/project/scrna-pipeline/config/project.yml"
-export SCRNA_PIPELINE_DIR="$PIPELINE_DIR"
-# Run mkdir -p logs before bsub. This loads R/4.4.1 and isolates renv from
-# inherited user/site R libraries.
-source "$PIPELINE_DIR/scripts/minerva_r_env.sh"
-cd "$PIPELINE_DIR"
-# Start with qc. Switch to run only after inspecting the input report.
-Rscript run.R qc "$CONFIG_PATH"
+
+# No `set -e`: `module` is a shell function whose nonzero returns can abort the job
+set -uo pipefail
+
+PIPELINE_DIR="${SCRNA_PIPELINE_DIR:?SCRNA_PIPELINE_DIR not set}"
+CONFIG_PATH="${SCRNA_CONFIG:?SCRNA_CONFIG not set}"
+MODE="${SCRNA_MODE:-run}"
+
+echo "Job ${LSB_JOBID:-local} | mode=${MODE} | config=${CONFIG_PATH} | host=$(hostname) | $(date)"
+
+if command -v module >/dev/null 2>&1; then
+  export SCRNA_PIPELINE_DIR="$PIPELINE_DIR"
+  # shellcheck source=scripts/minerva_r_env.sh
+  source "${PIPELINE_DIR}/scripts/minerva_r_env.sh"
+else
+  export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 BLAS_NUM_THREADS=1
+fi
+
+cd "$PIPELINE_DIR" || exit 1
+Rscript "${PIPELINE_DIR}/run.R" "${MODE}" "${CONFIG_PATH}"
+EXIT_CODE=$?
+echo "Exit code: ${EXIT_CODE} | $(date)"
+exit "${EXIT_CODE}"

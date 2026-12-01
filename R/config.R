@@ -11,13 +11,23 @@ absolute <- function(path, root) {
   normalizePath(path, mustWork = FALSE)
 }
 merge_settings <- function(default, supplied, prefix = "config") {
+  if (is.null(supplied)) return(default)
   if (!is.list(supplied) || is.null(names(supplied)) || anyDuplicated(names(supplied)))
     abort(prefix, " must be a mapping with unique keys")
+  if (!length(default)) return(supplied)
   unknown <- setdiff(names(supplied), names(default))
   if (length(unknown)) abort("Unknown setting: ", prefix, ".", paste(unknown, collapse = ", "))
   for (key in names(supplied)) {
-    if (is.list(default[[key]])) default[[key]] <- merge_settings(default[[key]], supplied[[key]], paste0(prefix, ".", key))
-    else default[key] <- supplied[key]
+    if (is.list(default[[key]]) && length(default[[key]]) > 0L) {
+      default[[key]] <- merge_settings(default[[key]], supplied[[key]], paste0(prefix, ".", key))
+    } else if (is.list(default[[key]]) && !length(default[[key]])) {
+      val <- supplied[[key]]
+      if (!is.null(val) && (!is.list(val) || (length(val) > 0L && (is.null(names(val)) || anyDuplicated(names(val))))))
+        abort(prefix, ".", key, " must be a mapping with unique keys")
+      default[[key]] <- if (is.null(val)) list() else val
+    } else {
+      default[key] <- supplied[key]
+    }
   }
   default
 }
@@ -29,9 +39,17 @@ choice <- function(x, name, choices) {
   if (!is.character(x) || length(x) != 1 || is.na(x) || !x %in% choices)
     abort(name, " must be one of: ", paste(choices, collapse = ", "))
 }
-read_config <- function(path) {
-  need(c("yaml", "jsonlite", "digest", "Matrix", "Seurat", "ggplot2"))
-  if (utils::packageVersion("Seurat") < "5.1.0") abort("Seurat >= 5.1.0 required")
+flag_bool <- function(x, name) {
+  if (!is.logical(x) || length(x) != 1 || is.na(x)) abort("Expected a boolean setting: ", name)
+}
+read_config <- function(path, require_seurat = FALSE) {
+  need(c("yaml", "jsonlite", "digest", "Matrix"))
+  if (require_seurat) {
+    need(c("Seurat", "ggplot2"))
+    if (utils::packageVersion("Seurat") < "5.1.0") abort("Seurat >= 5.1.0 required")
+  } else if (requireNamespace("Seurat", quietly = TRUE) && utils::packageVersion("Seurat") < "5.1.0") {
+    abort("Seurat >= 5.1.0 required")
+  }
   path <- normalizePath(path, mustWork = TRUE)
   defaults <- list(project = "scrna", samples = "samples.csv", output = "../results",
     seed = 42L, workers = 1L, future_max_gb = 4,
@@ -42,7 +60,14 @@ read_config <- function(path) {
     analysis = list(nfeatures = 2000L, npcs = 30L, resolution = 0.5,
                     neighbors = 20L, umap_neighbors = 30L),
     integration = list(enabled = "auto", method = "harmony", batch_variable = "batch_id"),
-    markers = list(enabled = TRUE, min_pct = 0.1, logfc_threshold = 0.25))
+    markers = list(enabled = TRUE, min_pct = 0.1, logfc_threshold = 0.25),
+    signatures = list(enabled = FALSE, sets = list(), gmt_file = NULL, min_genes = 2L, ctrl = 50L),
+    composition = list(enabled = TRUE, transform = "logit", min_cells_per_sample = 50L,
+                       condition_col = "condition", reference = NULL, covariates = character()),
+    loupe = list(enabled = TRUE),
+    lsf = list(account = "acc_naiklab", queue = "premium", cores = 4L, walltime = "04:00",
+               mem_mb = 16000L, auto_scale_mem = TRUE, scale_baseline_cells = 50000L,
+               max_mem_scale = 4, max_total_mem_mb = 512000L))
   cfg <- merge_settings(defaults, yaml::read_yaml(path))
   for (key in c("project", "samples", "output"))
     if (!is.character(cfg[[key]]) || length(cfg[[key]]) != 1 || !nzchar(cfg[[key]])) abort("Invalid ", key)
@@ -63,10 +88,41 @@ read_config <- function(path) {
   choice(cfg$integration$batch_variable, "integration.batch_variable",
          c("batch_id", "library_id", "capture_id", "sample_id"))
   number(cfg$doublets$expected_rate, "doublets.expected_rate", 0, 0.5)
-  for (v in list(cfg$markers$enabled))
-    if (!is.logical(v) || length(v) != 1 || is.na(v)) abort("Expected a boolean setting")
+  flag_bool(cfg$markers$enabled, "markers.enabled")
   number(cfg$markers$min_pct, "markers.min_pct", 0, 1)
   number(cfg$markers$logfc_threshold, "markers.logfc_threshold", 0)
+  # Signatures
+  flag_bool(cfg$signatures$enabled, "signatures.enabled")
+  number(cfg$signatures$min_genes, "signatures.min_genes", 1, integer = TRUE)
+  number(cfg$signatures$ctrl, "signatures.ctrl", 1, integer = TRUE)
+  if (!is.null(cfg$signatures$gmt_file)) {
+    if (!is.character(cfg$signatures$gmt_file) || length(cfg$signatures$gmt_file) != 1 || !nzchar(cfg$signatures$gmt_file))
+      abort("Invalid signatures.gmt_file")
+    cfg$signatures$gmt_file <- absolute(cfg$signatures$gmt_file, dirname(path))
+    if (!file.exists(cfg$signatures$gmt_file)) abort("Missing signatures.gmt_file: ", cfg$signatures$gmt_file)
+  }
+  # Composition
+  flag_bool(cfg$composition$enabled, "composition.enabled")
+  choice(cfg$composition$transform, "composition.transform", c("logit", "asin"))
+  number(cfg$composition$min_cells_per_sample, "composition.min_cells_per_sample", 1, integer = TRUE)
+  if (!is.character(cfg$composition$condition_col) || length(cfg$composition$condition_col) != 1 || !nzchar(cfg$composition$condition_col))
+    abort("Invalid composition.condition_col")
+  if (!is.null(cfg$composition$reference) &&
+      (!is.character(cfg$composition$reference) || length(cfg$composition$reference) != 1 || !nzchar(cfg$composition$reference)))
+    abort("Invalid composition.reference")
+  cfg$composition$covariates <- if (is.null(cfg$composition$covariates)) character() else as.character(unlist(cfg$composition$covariates))
+  # Loupe
+  flag_bool(cfg$loupe$enabled, "loupe.enabled")
+  # LSF scheduling & auto-scaling
+  for (key in c("account", "queue", "walltime"))
+    if (!is.character(cfg$lsf[[key]]) || length(cfg$lsf[[key]]) != 1 || !nzchar(cfg$lsf[[key]]))
+      abort("Invalid lsf.", key)
+  number(cfg$lsf$cores, "lsf.cores", 1, integer = TRUE)
+  number(cfg$lsf$mem_mb, "lsf.mem_mb", 1000, integer = TRUE)
+  flag_bool(cfg$lsf$auto_scale_mem, "lsf.auto_scale_mem")
+  number(cfg$lsf$scale_baseline_cells, "lsf.scale_baseline_cells", 1000, integer = TRUE)
+  number(cfg$lsf$max_mem_scale, "lsf.max_mem_scale", 1, 32)
+  number(cfg$lsf$max_total_mem_mb, "lsf.max_total_mem_mb", 1000, integer = TRUE)
   cfg$samples <- absolute(cfg$samples, dirname(path))
   cfg$output <- absolute(cfg$output, dirname(path))
   cfg$config_path <- path
