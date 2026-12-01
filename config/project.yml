@@ -38,3 +38,33 @@ markers:
   enabled: true
   min_pct: 0.1
   logfc_threshold: 0.25
+signatures:
+  # Score curated marker panels or a .gmt file via Seurat::AddModuleScore.
+  enabled: false
+  sets: {}
+  gmt_file: null
+  min_genes: 2
+  ctrl: 50
+composition:
+  # Replicate-level differential abundance (empirical-logit or arcsin-sqrt).
+  # Tested at the biological sample_id level — never pseudoreplicated cell counts.
+  enabled: true
+  transform: logit
+  min_cells_per_sample: 50
+  condition_col: condition
+  reference: null
+  covariates: []
+loupe:
+  # Export lossless barcode-restored categories and UMAP CSVs per capture library.
+  enabled: true
+lsf:
+  # Used by run_pipeline.sh; auto-scales per-core memory from Cell Ranger metrics_summary.csv.
+  account: acc_naiklab
+  queue: premium
+  cores: 4
+  walltime: "04:00"
+  mem_mb: 16000
+  auto_scale_mem: true
+  scale_baseline_cells: 50000
+  max_mem_scale: 4
+  max_total_mem_mb: 512000
