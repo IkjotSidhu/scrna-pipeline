@@ -195,8 +195,6 @@ analyze_group <- function(processed, cfg) {
       markers$symbol <- fmap[markers$gene, "symbol"]
     }
   }
-  review <- data.frame(cluster = sort(unique(as.character(obj[[active]][, 1]))),
-    proposed_broad = "", proposed_fine = "", accepted_broad = "", accepted_fine = "",
-    evidence = "", reviewer = "", review_date = "")
+  review <- make_annotation_review(obj, active, markers)
   list(object = obj, markers = markers, annotation_review = review)
 }

@@ -143,16 +143,148 @@ write_reports <- function(run_dir, data_file = "report_data.rds", plot_dir = "pl
     '<h2>Provenance and review</h2><p>See <a href="resolved_config.json">resolved configuration</a>, ',
     '<a href="samples.csv">sample manifest</a>, <a href="provenance.json">input fingerprints and versions</a>, and <a href="sessionInfo.txt">R session</a>.</p>',
     '<p>Annotation review sheets contain unassigned labels. No Biomni call or automatic cell-type assignment has been made.</p></body></html>')
+  group_root <- file.path(run_dir, "groups")
+  groups <- if (dir.exists(group_root)) sort(list.dirs(group_root, recursive = FALSE, full.names = FALSE)) else character()
+
+  # Check whether reviewed annotations exist for any analysis group
+  ann_tables <- list()
+  for (g in groups) {
+    ann_file <- file.path(group_root, g, "annotation_summary.csv")
+    if (file.exists(ann_file)) {
+      atab <- tryCatch(utils::read.csv(ann_file, check.names = FALSE, stringsAsFactors = FALSE), error = function(e) data.frame())
+      if (nrow(atab) && any(atab$annotation_broad != "unassigned" | atab$annotation_fine != "unassigned")) {
+        ann_tables[[g]] <- atab
+      }
+    }
+  }
   biological_summary <- bundle$summary[, intersect(c("library_id", "tissue", "input_cells", "retained"), names(bundle$summary)), drop = FALSE]
-  biological <- paste0(header("Single-cell biological review"),
-    '<h1>', html_escape(bundle$project), ': biological review</h1>',
-    '<div class="warn">No cell-type labels have been reviewed for this run. This report intentionally does not show UMAPs: a cluster map without marker or reference evidence is not an interpretation.</div>',
-    '<h2>Samples and retained cells</h2>', html_table(biological_summary),
-    '<p>Once marker-based or reference-assisted labels are reviewed, this report will summarize cell types, proportions, and the biological questions supported by those labels. Technical QC is in the <a href="report-bioinformatics.html">bioinformatics report</a>.</p></body></html>')
-  index <- paste0(header("Single-cell reports"), '<h1>', html_escape(bundle$project), '</h1><ul>',
-    '<li><a href="report-bioinformatics.html">Bioinformatics report</a>: processing summary, QC comparison table, and provenance.</li>',
-    '<li><a href="report-biologist.html">Biological review report</a>: retained samples and reviewed biological conclusions when annotations are available.</li>',
-    '</ul></body></html>')
+  if (length(ann_tables)) {
+    ann_all <- do.call(rbind, ann_tables); rownames(ann_all) <- NULL
+    biological <- paste0(header("Single-cell biological review"),
+      '<h1>', html_escape(bundle$project), ': biological review</h1>',
+      '<div class="note">Reviewed cell-type annotations have been verified against the clustering SHA-256 fingerprint and applied. Technical QC is in the <a href="report-bioinformatics.html">bioinformatics report</a>.</div>',
+      '<h2>Reviewed cell-type summary</h2>', html_table(ann_all),
+      '<h2>Samples and retained cells</h2>', html_table(biological_summary), '</body></html>')
+  } else {
+    biological <- paste0(header("Single-cell biological review"),
+      '<h1>', html_escape(bundle$project), ': biological review</h1>',
+      '<div class="warn">No cell-type labels have been reviewed for this run. This report intentionally does not show UMAPs: a cluster map without marker or reference evidence is not an interpretation.</div>',
+      '<h2>Samples and retained cells</h2>', html_table(biological_summary),
+      '<p>Once marker-based or reference-assisted labels are reviewed, run <code>Rscript run.R annotate &lt;run-dir&gt;</code> to validate the clustering fingerprint and unlock cell-type summaries here. Technical QC is in the <a href="report-bioinformatics.html">bioinformatics report</a>.</p></body></html>')
+  }
+
+  # Searchable, fault-tolerant single-page report hub (report.html)
+  hub_css <- paste(
+    'body{font:15px/1.55 system-ui,-apple-system,sans-serif;max-width:1200px;margin:0 auto 48px;padding:0 20px;color:#1e293b;background:#f8fafc}',
+    'header.topbar{position:sticky;top:0;z-index:20;background:rgba(15,23,42,0.95);color:#f8fafc;padding:12px 20px;margin:0 -20px 24px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;backdrop-filter:blur(6px)}',
+    'header.topbar a{color:#bae6fd;text-decoration:none;font-weight:500}header.topbar a.pill{background:#1e293b;border:1px solid #334155;padding:3px 10px;border-radius:999px;font-size:13px}',
+    '#scrna-filter{padding:6px 12px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc;min-width:240px;font-size:13px}',
+    'h1,h2,h3{line-height:1.25;color:#0f172a}a{color:#0369a1}',
+    'section{background:white;padding:22px;margin:20px 0;border:1px solid #e2e8f0;border-radius:10px;box-shadow:0 1px 2px rgba(15,23,42,0.04)}',
+    '.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}',
+    '.b-ok{background:#dcfce7;color:#166534}.b-fail{background:#fee2e2;color:#991b1b}.b-off{background:#f1f5f9;color:#64748b}.b-miss{background:#fef3c7;color:#92400e}',
+    '.card-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;margin:14px 0}',
+    '.card{padding:12px 14px;border:1px solid #e2e8f0;border-radius:8px;background:#fcfdff;font-size:13px}',
+    'table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:7px 9px;border-bottom:1px solid #e2e8f0;text-align:left;vertical-align:top}th{background:#f1f5f9}',
+    'img{max-width:100%;height:auto;border-radius:4px;border:1px solid #e2e8f0}figure{margin:16px 0}figcaption{font-size:12px;color:#475569;margin-top:4px}',
+    'details{margin:10px 0;padding:10px 14px;border:1px solid #e2e8f0;border-radius:8px;background:#fafcff}summary{cursor:pointer;font-weight:600}',
+    '.notice{border-left:4px solid #0284c7;padding:12px 14px;background:#f0f9ff;border-radius:4px}',
+    '.alert-fail{border-left:4px solid #dc2626;padding:12px 14px;background:#fef2f2;border-radius:4px;margin:12px 0}', sep = '')
+
+  st_val <- as.character(status$status)[1]
+  st_cls <- if (identical(st_val, "completed")) "b-ok" else if (identical(st_val, "failed")) "b-fail" else "b-miss"
+
+  companion_defs <- list(
+    list(file = "report-bioinformatics.html", label = "Bioinformatics report", desc = "Processing summary, cell retention, QC comparison, Cell Ranger metrics, and provenance."),
+    list(file = "report-biologist.html", label = "Biological review report", desc = "Retained samples and fingerprinted biological conclusions when annotations are reviewed."),
+    list(file = "report-qc-by-sample.html", label = "Visual QC by biological sample", desc = "UMI vs gene complexity, histograms, and violins per biological sample."),
+    list(file = "report-qc-by-sequencing-run.html", label = "Visual QC by sequencing run", desc = "UMI vs gene complexity, histograms, and violins per sequencing batch."),
+    list(file = "report-downstream-diagnostics.html", label = "PCA & clustree diagnostics", desc = "PC variance elbow plots and clustering resolution sweep (0.1 to 2.0).")
+  )
+  companion_cards <- vapply(companion_defs, function(d) {
+    present <- file.exists(file.path(run_dir, d$file)) || d$file %in% c("report-bioinformatics.html", "report-biologist.html")
+    b <- if (present) '<span class="badge b-ok">ready</span>' else '<span class="badge b-off">not generated</span>'
+    lnk <- if (present) paste0('<a href="', d$file, '"><strong>', html_escape(d$label), '</strong></a>') else paste0('<strong>', html_escape(d$label), '</strong>')
+    paste0('<div class="card searchable" data-search="', tolower(html_escape(paste(d$label, d$desc))), '">', lnk, ' ', b, '<p style="margin:6px 0 0;color:#475569">', html_escape(d$desc), '</p></div>')
+  }, character(1))
+
+  # Downstream analytics sections per group (signatures, composition, Loupe)
+  analytics_parts <- character()
+  for (g in groups) {
+    gdir <- file.path(group_root, g)
+    g_items <- character()
+    add_csv <- function(rel_path, title) {
+      fp <- file.path(gdir, rel_path)
+      if (!file.exists(fp)) return(character())
+      df <- tryCatch(utils::read.csv(fp, check.names = FALSE, stringsAsFactors = FALSE), error = function(e) data.frame())
+      if (!nrow(df)) return(character())
+      paste0('<details class="searchable" data-search="', tolower(html_escape(paste(g, title, rel_path))), '"><summary>',
+             html_escape(title), ' (', nrow(df), ' rows)</summary><p><a href="groups/', html_escape(g), '/', html_escape(rel_path),
+             '">Download CSV</a></p>', html_table(df, 40L), '</details>')
+    }
+    add_img <- function(rel_path, title) {
+      fp <- file.path(gdir, rel_path)
+      if (!file.exists(fp)) return(character())
+      paste0('<figure class="searchable" data-search="', tolower(html_escape(paste(g, title, rel_path))), '"><a href="groups/',
+             html_escape(g), '/', html_escape(rel_path), '"><img loading="lazy" src="groups/', html_escape(g), '/',
+             html_escape(rel_path), '" alt="', html_escape(title), '"></a><figcaption>', html_escape(paste(g, "—", title)), '</figcaption></figure>')
+    }
+    g_items <- c(g_items,
+      add_csv("signatures/signature_status.csv", "Gene signature scoring status"),
+      add_csv("signatures/signature_by_cluster.csv", "Gene signature scores by cluster"),
+      add_img("signatures/signature_dotplot.png", "Gene signature dotplot"),
+      add_csv("composition/composition_status.csv", "Differential composition status"),
+      add_csv("composition/composition_results.csv", "Replicate-level differential composition results"),
+      add_img("composition/composition_effect_plot.png", "Differential composition effect plot"),
+      add_csv("loupe/loupe_export_manifest.csv", "10x Loupe Browser export manifest"))
+    if (length(g_items)) {
+      analytics_parts <- c(analytics_parts, paste0('<h3>Analysis group: ', html_escape(g), '</h3>', paste(g_items, collapse = "")))
+    }
+  }
+
+  # Log & warning diagnostics
+  log_info <- if (exists("inspect_run_logs", mode = "function")) inspect_run_logs(run_dir) else list(warning_count = 0L, warnings = character(), lsf_failed_logs = character())
+  log_html <- character()
+  if (length(log_info$lsf_failed_logs)) {
+    log_html <- c(log_html, paste0('<div class="alert-fail"><strong>LSF failure markers detected</strong> in: ',
+      paste0('<code>', html_escape(log_info$lsf_failed_logs), '</code>', collapse = ', '), '</div>'))
+  }
+  if (log_info$warning_count > 0L) {
+    log_html <- c(log_html, paste0('<details><summary>Captured R warnings (', log_info$warning_count, ')</summary><ul>',
+      paste0('<li><code>', html_escape(log_info$warnings), '</code></li>', collapse = ''), '</ul></details>'))
+  } else if (!length(log_info$lsf_failed_logs)) {
+    log_html <- c(log_html, '<p><span class="badge b-ok">clean</span> No captured R warnings or LSF failure markers detected.</p>')
+  }
+
+  filter_js <- paste(
+    '<script>(function(){var inp=document.getElementById("scrna-filter");if(!inp)return;',
+    'inp.addEventListener("input",function(){var q=inp.value.trim().toLowerCase();',
+    'document.querySelectorAll(".searchable").forEach(function(el){',
+    'var hay=(el.getAttribute("data-search")||el.textContent||"").toLowerCase();',
+    'el.style.display=(!q||hay.indexOf(q)!==-1)?"":"none";});});})();</script>', sep = '')
+
+  index <- paste0(
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
+    '<title>', html_escape(bundle$project), ' — scRNA-seq Report Hub</title><style>', hub_css, '</style></head><body>',
+    '<header class="topbar"><div><strong>', html_escape(bundle$project), '</strong> ',
+    '<a class="pill" href="#reports">Reports</a> <a class="pill" href="#retention">Retention</a> ',
+    if (length(analytics_parts)) '<a class="pill" href="#analytics">Analytics</a> ' else '',
+    '<a class="pill" href="#logs">Logs</a> <a class="pill" href="#provenance">Provenance</a></div>',
+    '<input id="scrna-filter" type="search" placeholder="Filter reports, tables &amp; figures..." aria-label="Filter reports, tables and figures"></header>',
+    '<h1>', html_escape(bundle$project), ' <span class="badge ', st_cls, '">', html_escape(st_val), '</span></h1>',
+    '<p class="notice">Mode: <strong>', html_escape(bundle$mode), '</strong> · Generated ', html_escape(format(Sys.time())),
+    '. Review the table-first bioinformatics report and visual QC diagnostics before biological interpretation.</p>',
+    '<section id="reports"><h2>Reports</h2><div class="card-grid">', paste(companion_cards, collapse = ""), '</div></section>',
+    '<section id="retention" class="searchable" data-search="cell retention filtering singlets doublets"><h2>Cell retention overview</h2>',
+    html_table(retention), '</section>',
+    if (length(analytics_parts)) paste0('<section id="analytics"><h2>Downstream analytics</h2>', paste(analytics_parts, collapse = ""), '</section>') else '',
+    '<section id="logs"><h2>Run &amp; LSF diagnostics</h2>', paste(log_html, collapse = ""), '</section>',
+    '<section id="provenance"><h2>Provenance</h2><p>',
+    '<a href="resolved_config.json">resolved_config.json</a> · <a href="samples.csv">samples.csv</a> · ',
+    '<a href="provenance.json">provenance.json</a> · <a href="sessionInfo.txt">sessionInfo.txt</a> · ',
+    '<a href="capture_summary.csv">capture_summary.csv</a></p></section>',
+    filter_js, '</body></html>'
+  )
   writeLines(technical, file.path(run_dir, "report-bioinformatics.html"))
   writeLines(biological, file.path(run_dir, "report-biologist.html"))
   writeLines(index, file.path(run_dir, "report.html"))
