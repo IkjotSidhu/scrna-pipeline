@@ -25,13 +25,16 @@ This branch extends the core Naik Lab scRNA-seq pipeline with **four translation
 
 | Addition | Why It Matters |
 |---|---|
+| **Replicate-Level Pseudobulk DE & Pathways** | Aggregates unmodified integer `RNA_observed` counts per `sample_id` × cluster (and reviewed cell types) for paired-donor `DESeq2` with strict confounded-covariate auditing, sample PCA, volcano plots, and preranked `fgseaMultilevel` pathway enrichment. |
+| **Quantitative Integration Audit** | Computes pre- vs post-Harmony $k$-NN batch-mixing entropy and condition-preservation entropy with side-by-side UMAPs so over-correction is caught immediately. |
+| **Cell-Cycle & Dissociation Stress QC** | Scores S/G2M cell-cycle phase (human + mouse orthologs) and enzymatic-dissociation stress genes as diagnostic metadata & per-cluster summaries—never blindly regressed or filtered. |
+| **Ambient, Doublet & Secondary Cluster QC** | Summarizes SoupX/DecontX contamination quantiles, observed vs expected 10x doublet rates, and per-cluster UMI/gene/mito/contamination boxplots. |
 | **Gene Signature Scoring (`signatures`)** | Score curated inline marker panels or `.gmt` gene sets (`Seurat::AddModuleScore`) with automatic symbol/Ensembl-ID resolution, cluster dotplots, and explicit per-signature status tables. |
-| **Replicate-Level Composition (`composition`)** | Tests which clusters or reviewed cell types expand/contract across conditions using empirical-logit or arcsin-sqrt linear models at the **biological sample (`sample_id`)** level (never pseudoreplicated cell counts), with paired donor consistency checks. |
-| **Fingerprinted Annotation Import (`annotate`)** | Embeds a SHA-256 `clustering_fingerprint`, cell counts, and top markers in `annotation_review.csv`. Running `Rscript run.R annotate <run-dir>` validates the fingerprint, writes `annotation_broad`/`annotation_fine` into `seurat.rds`, refreshes composition & Loupe files, and unlocks `report-biologist.html`. |
-| **10x Loupe Browser Exports (`loupe`)** | Losslessly strips merged `<library_id>_` prefixes back to original Cell Ranger barcodes and writes drag-and-drop `<library_id>_loupe_categories.csv` + `<library_id>_loupe_umap.csv` per capture. |
-| **Searchable Report Hub (`report.html`)** | Sticky navigation bar, instant client-side search filter across reports/tables/figures, status badges, inline analytics tables, and automatic `warnings.log` + LSF failure detection. |
-| **Auto-Scaled LSF Launcher (`run_pipeline.sh`)** | Preflight-validates config, manifest, and input paths (`-c`), auto-scales per-core memory from Cell Ranger `metrics_summary.csv`, supports dry-run `bsub` previews (`-n`), and local execution (`-l`). |
-| **Bug Fixes & CI** | Fixes the `cfg$integration$enabled` character-to-logical crash in `R/engine.R`, hashes all `R/*.R` files for watertight caching, and adds ShellCheck + Seurat-backed GitHub Actions CI. |
+| **Replicate-Level Composition (`composition`)** | Tests which clusters or reviewed cell types expand/contract across conditions using empirical-logit or arcsin-sqrt linear models at the **biological sample (`sample_id`)** level, with paired donor consistency checks. |
+| **Fingerprinted Annotation Import (`annotate`)** | Embeds a SHA-256 `clustering_fingerprint`, cell counts, and top markers in `annotation_review.csv`. Running `Rscript run.R annotate <run-dir>` validates the fingerprint, updates `seurat.rds`, and unlocks `report-biologist.html`. |
+| **10x Loupe, `SeuratScope` & Python Scanpy Exports** | Writes barcode-restored Loupe CSVs, a slimmed `seurat_slim.rds` (ready for `SeuratScope`), and a `scanpy_bundle/` with `load_anndata.py` carrying both `RNA` and `RNA_observed`. |
+| **Fast Smoke-Test Mode (`-t 0.1`) & Auto-Scaled LSF** | Deterministic subsampling (`run_pipeline.sh config/project.yml -t 0.1` → `<output>_test/`) plus Cell Ranger `metrics_summary.csv` memory auto-scaling and `-c` preflight validation. |
+| **Searchable Report Hub & CI** | Sticky-header `report.html` with client-side filter, LSF/warning diagnostics, ShellCheck, and Seurat-backed GitHub Actions CI. |
 
 ---
 
@@ -39,29 +42,25 @@ This branch extends the core Naik Lab scRNA-seq pipeline with **four translation
 
 ```mermaid
 flowchart LR
-    CFG["project.yml + samples.csv"] --> VAL["Preflight Validate & LSF Auto-Scale"]
+    CFG["project.yml + samples.csv"] --> VAL["Preflight Validate, -t Subsample & LSF Auto-Scale"]
     VAL --> IMP["10x Import (H5 / MTX) & Raw Alignment"]
     IMP --> AMB["Ambient Cleanup (SoupX / DecontX)"]
     AMB --> DBL["Doublet Removal (scDblFinder) & Cell Ledger"]
     DBL --> GRP["Group Merge, PCA & Auto-Harmony"]
-    GRP --> CLU["Clustering, Markers & Fingerprinted Review"]
+    GRP --> CLU["Clustering, Markers, Cell-State & Secondary QC"]
 
-    subgraph Downstream["Downstream Analytics & Diagnostics"]
+    subgraph Downstream["Downstream Analytics, Audits & Exports"]
       direction TB
+      AUD["Integration Audit (k-NN Batch / Condition Entropy)"]
       SIG["Gene Signature Scoring (.gmt / YAML)"]
       CMP["Replicate-Level Composition (logit / asin)"]
-      LOU["10x Loupe Browser Exports"]
+      PBD["Pseudobulk DESeq2 & Preranked fgsea"]
+      EXP["10x Loupe, SeuratScope & Scanpy/AnnData"]
       DIA["Visual QC, PCA Elbow & 0.1–2.0 Clustree"]
     end
 
-    CLU --> SIG
-    CLU --> CMP
-    CLU --> LOU
-    CLU --> DIA
-    SIG --> HUB["Searchable report.html Hub"]
-    CMP --> HUB
-    LOU --> HUB
-    DIA --> HUB
+    CLU --> AUD & SIG & CMP & PBD & EXP & DIA
+    AUD & SIG & CMP & PBD & EXP & DIA --> HUB["Searchable report.html Hub"]
 ```
 
 ---
@@ -129,16 +128,42 @@ bash run_pipeline.sh config/project.yml -m run
 Rscript run.R validate config/project.yml
 bash run_pipeline.sh config/project.yml -c
 
+# Fast 10% smoke-test run -> <output>_test/
+bash run_pipeline.sh config/project.yml -t 0.1 -n
+bash run_pipeline.sh config/project.yml -t 0.1 -l
+
 # Generate companion visual QC & PCA/clustree diagnostics
 Rscript run.R qc-plots /path/to/results/run-<id>
 Rscript run.R diagnostics /path/to/results/run-<id>
 
-# Re-run downstream analytics (signatures, composition, Loupe) or rebuild reports
+# Re-run all downstream analytics (pseudobulk DE, pathways, signatures, composition, audits, Loupe, exports)
 Rscript run.R analytics /path/to/results/run-<id>
 Rscript run.R report /path/to/results/run-<id>
 
 # Apply reviewed annotations after editing annotation_review.csv
 Rscript run.R annotate /path/to/results/run-<id>
+```
+
+### Pseudobulk DE & preranked pathways
+```yaml
+pseudobulk_de:
+  enabled: true
+  assay: RNA_observed           # unmodified integer counts for NB modeling
+  condition_col: condition
+  reference: control
+  covariates: [donor_id]
+  covariate_policy: strict      # skips confounded subsets rather than silently dropping covariates
+
+pathways:
+  enabled: true
+  gmt_file: metadata/reactome_human.gmt
+```
+
+### Load Python / Scanpy `AnnData` handoff
+```python
+from groups.human_skin.exports.scanpy_bundle.load_anndata import load_anndata
+adata = load_anndata("results/run-<id>/groups/human-skin/exports/scanpy_bundle")
+# adata.X -> ambient-corrected RNA | adata.layers["observed_counts"] -> RNA_observed
 ```
 
 ### Score custom gene signatures
@@ -194,13 +219,20 @@ results/run-<id>/
 ├── report-qc-by-sample.html                 # visual QC by biological sample
 ├── report-qc-by-sequencing-run.html         # visual QC by sequencing run
 ├── report-downstream-diagnostics.html       # PCA elbow & 0.1–2.0 clustree sweep
+├── ambient_doublet_summary.csv              # per-library contamination & observed vs expected doublets
 ├── groups/<analysis-group>/
 │   ├── seurat.rds                           # RNA (ambient-corrected) + RNA_observed (raw singlets)
 │   ├── markers.csv                          # Wilcoxon cluster markers with feature_id & symbol
 │   ├── annotation_review.csv                # SHA-256 fingerprinted review sheet
+│   ├── secondary_qc/                        # per-cluster QC summary & boxplots
+│   ├── cell_state_qc/                       # diagnostic S/G2M cell-cycle & dissociation stress QC
+│   ├── integration_audit/                   # pre- vs post-Harmony k-NN entropy & UMAP comparison
 │   ├── signatures/                          # signature_status.csv, scores, by_cluster, dotplot
 │   ├── composition/                         # sample-level composition_results.csv & effect plot
-│   └── loupe/                               # <library_id>_loupe_categories.csv & _loupe_umap.csv
+│   ├── pseudobulk_de/                       # replicate-level DESeq2 results, skip reasons, PCA & volcano
+│   ├── pathways/                            # preranked fgseaMultilevel pathway results
+│   ├── loupe/                               # <library_id>_loupe_categories.csv & _loupe_umap.csv
+│   └── exports/                             # seurat_slim.rds (SeuratScope) & scanpy_bundle/
 ├── libraries/<library>/
 │   ├── cell_ledger.csv                      # every called cell and its QC/doublet decision
 │   ├── singlets.rds                         # per-library retained singlets

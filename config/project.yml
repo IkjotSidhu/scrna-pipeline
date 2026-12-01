@@ -57,6 +57,35 @@ composition:
 loupe:
   # Export lossless barcode-restored categories and UMAP CSVs per capture library.
   enabled: true
+pseudobulk_de:
+  # Replicate-level pseudobulk DE on unmodified integer counts (RNA_observed).
+  # Uses DESeq2 when installed; strict policy skips confounded subsets.
+  enabled: true
+  assay: RNA_observed
+  condition_col: condition
+  reference: null
+  covariates: []
+  covariate_policy: strict
+  min_cells_per_sample: 20
+  min_samples_per_group: 2
+  min_count_sum: 10
+pathways:
+  # Preranked fgseaMultilevel on signed pseudobulk DE test statistics.
+  enabled: false
+  gmt_file: null
+  min_size: 10
+  max_size: 500
+cell_state_qc:
+  # Diagnostic S/G2M cell-cycle & tissue-dissociation stress scoring (never filters).
+  enabled: true
+integration_audit:
+  # Pre- vs post-integration k-NN batch mixing & condition entropy audit.
+  enabled: true
+  k_neighbors: 30
+export:
+  # Lightweight SeuratScope-ready RDS (seurat_slim.rds) and Python Scanpy/AnnData bundle.
+  seurat_slim: true
+  scanpy_bundle: true
 lsf:
   # Used by run_pipeline.sh; auto-scales per-core memory from Cell Ranger metrics_summary.csv.
   account: acc_naiklab
