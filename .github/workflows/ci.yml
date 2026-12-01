@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main, antigravitydev]
+  pull_request:
+
+env:
+  RENV_CONFIG_AUTOLOADER_ENABLED: "FALSE"
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system R, ShellCheck, and CRAN binaries
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            shellcheck r-base-core r-cran-yaml r-cran-digest \
+            r-cran-jsonlite r-cran-matrix r-cran-ggplot2 \
+            r-cran-scales r-cran-testthat
+
+      - name: Cache Posit binary R library (Seurat)
+        uses: actions/cache@v4
+        with:
+          path: ~/R/library
+          key: r-noble-seurat-v1
+
+      - name: Install Seurat from Posit Ubuntu 24.04 binary mirror
+        run: |
+          mkdir -p ~/R/library
+          echo 'R_LIBS_USER=~/R/library' >> "$GITHUB_ENV"
+          Rscript -e "
+            .libPaths(c('~/R/library', .libPaths()))
+            if (!requireNamespace('Seurat', quietly = TRUE)) {
+              options(
+                HTTPUserAgent = sprintf('R/%s R (%s)', getRversion(), paste(getRversion(), R.version['platform'], R.version['arch'], R.version['os'])),
+                repos = c(CRAN = 'https://packagemanager.posit.co/cran/__linux__/noble/latest')
+              )
+              install.packages('Seurat', lib = '~/R/library', quiet = TRUE)
+            }
+          "
+
+      - name: Lint shell scripts
+        run: shellcheck run_pipeline.sh scripts/submit_lsf.sh scripts/minerva_r_env.sh scripts/minerva_restore.sh
+
+      - name: Smoke-test launcher CLI (-h, -c, -n) and run.R validate
+        run: |
+          bash run_pipeline.sh -h
+          TMP_PROJ="$(mktemp -d)"
+          mkdir -p "$TMP_PROJ/cap1" "$TMP_PROJ/cap2"
+          printf 'library_id,sample_id,donor_id,species,tissue,condition,batch_id,reference_id,analysis_group,filtered_matrix,raw_matrix,cell_metadata,ambient_method,dataset_role,cellranger_metrics\n' > "$TMP_PROJ/samples.csv"
+          printf 'cap-01,s1,d1,human,skin,control,b1,GRCh38,g1,cap1,,,decontx,study,\n' >> "$TMP_PROJ/samples.csv"
+          printf 'cap-02,s2,d2,human,skin,treated,b2,GRCh38,g1,cap2,,,decontx,study,\n' >> "$TMP_PROJ/samples.csv"
+          cp config/project.yml "$TMP_PROJ/project.yml"
+          Rscript run.R validate "$TMP_PROJ/project.yml"
+          bash run_pipeline.sh "$TMP_PROJ/project.yml" -c
+          bash run_pipeline.sh "$TMP_PROJ/project.yml" -n -m run
+          rm -rf "$TMP_PROJ"
+
+      - name: Run R syntax and regression test suite
+        run: Rscript tests/run_tests.R --require-seurat

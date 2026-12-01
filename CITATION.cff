@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this pipeline in your research, please cite it using the metadata below."
+title: "scRNA-seq Analysis Pipeline"
+abstract: "Reproducible Seurat v5 single-cell RNA-seq processing and downstream analytics pipeline for 10x Genomics Cell Ranger outputs with mandatory ambient RNA correction, doublet removal, Harmony integration, gene signature scoring, replicate-level differential composition, fingerprinted annotations, and 10x Loupe Browser exports."
+type: software
+authors:
+  - family-names: Sidhu
+    given-names: Ikjot
+    affiliation: Naik Lab, Icahn School of Medicine at Mount Sinai
+repository-code: "https://github.com/IkjotSidhu/scrna-pipeline"
+license: MIT
+keywords:
+  - single-cell-rna-seq
+  - scrna-seq
+  - seurat
+  - soupx
+  - scdblfinder
+  - bioinformatics
+  - r
